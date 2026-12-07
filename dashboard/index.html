@@ -37,6 +37,11 @@
     <button id="sc-reset" type="button">Board's scenario</button>
     <span class="sc-note">The board's verdicts recompute under this scenario; a protocol's own page keeps the printed one.</span>
   </div>
+  <div class="exports" aria-label="Board export">
+    <button id="dl-json" type="button">Download board (JSON)</button>
+    <button id="dl-csv" type="button">Download board (CSV)</button>
+    <span class="sc-note">Both files carry the same ranked rows and the same fields as each other — the printed board, not the scenario view.</span>
+  </div>
 </nav>
 
 <main>
@@ -48,6 +53,12 @@
       <thead><tr><th>Term</th><th class="num">Walk-forward</th><th class="num">Leave-one-out</th><th>Verdict</th></tr></thead>
       <tbody id="term-rows"></tbody>
     </table>
+    <h3>Placebo controls — the tests policing themselves</h3>
+    <div id="placebo-text"></div>
+    <table id="placebo" aria-label="Placebo controls">
+      <thead><tr><th>Control</th><th class="num">Walk-forward</th><th class="num">Leave-one-out</th><th>Verdict</th></tr></thead>
+      <tbody id="placebo-rows"></tbody>
+    </table>
     <h3>Model selection - the fuller models, priced head to head and not shipped</h3>
     <div id="selection-text"></div>
     <table id="selection" aria-label="Model selection - repeated split-half">
@@ -57,11 +68,12 @@
     <h3>Launch odds - the peer record, scored blind</h3>
     <div id="odds-text"></div>
     <div id="uncertainty-text"></div>
-    <h3>The ranges - stated coverage against measured coverage</h3>
+    <h3>Interval coverage — how often the printed ranges actually hold</h3>
     <table id="range" aria-label="Range honesty">
       <thead><tr><th>What the range claims</th><th class="num">Stated</th><th class="num">Walk-forward</th><th class="num">Leave-one-out</th></tr></thead>
       <tbody id="range-rows"></tbody>
     </table>
+    <div id="coverage-text"></div>
   </section>
 
   <table id="board" aria-label="Ranked pre-token protocols">
