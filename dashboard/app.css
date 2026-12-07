@@ -56,6 +56,14 @@ h1 { margin: 0; font-size: 26px; letter-spacing: .2px; }
   background: var(--panel2); color: var(--ink); border: 1px solid var(--line);
   border-radius: 8px; padding: 6px 10px; font: inherit; font-size: 12.5px; cursor: pointer;
 }
+.exports {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+  flex-basis: 100%; padding-top: 10px;
+}
+.exports button {
+  background: var(--panel2); color: var(--ink); border: 1px solid var(--line);
+  border-radius: 8px; padding: 6px 10px; font: inherit; font-size: 12.5px; cursor: pointer;
+}
 .sc-note { color: var(--dim); font-size: 12.5px; }
 #uncertainty-text p { margin-top: 10px; }
 #evidence-panel { margin-top: 18px; }
