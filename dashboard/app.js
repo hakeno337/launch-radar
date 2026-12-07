@@ -41,6 +41,29 @@ const mult = (n) => `x${(Math.round(n * 100) / 100).toFixed(2)}`;
 const vclass = (label) => (label === 'Farm first' || label === 'Farm' ? 'farm' : label === 'Farm small' ? 'small' : 'watch');
 const x2 = (n) => (n === null || n === undefined ? '-' : `x${n.toFixed(2)}`);
 
+// ---------------------------------------------------------------- board export
+
+// The same rows and fields this page renders (window.RADAR.rows), as files the reader can take:
+// JSON with the page's rows in full, and CSV with the same 24 fields in the same order.
+// Nested values (chains, plan, steps) ride as compact JSON inside their CSV cell.
+const CSV_FIELDS = ['rank', 'slug', 'name', 'category', 'family', 'chains', 'tvl_usd', 'change_7d', 'listed_at', 'age_days', 'implied_value_usd', 'launch_odds', 'expected_value_usd', 'base_value_usd', 'family_multiplier', 'growth_multiplier', 'age_multiplier', 'watchlist', 'plan', 'steps', 'verdict', 'verdict_label', 'net_usd', 'per_hour_usd'];
+function csvCell(v) {
+  if (v === null || v === undefined) return '';
+  const s = typeof v === 'object' ? JSON.stringify(v) : String(v);
+  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+function boardCsv() {
+  return [CSV_FIELDS.join(',')].concat(rows.map((r) => CSV_FIELDS.map((f) => csvCell(r[f])).join(','))).join('\n') + '\n';
+}
+function downloadFile(name, text, type) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 // ---------------------------------------------------------------- the strip
 
 function strip() {
@@ -103,6 +126,17 @@ function renderEvidence() {
   $('term-rows').innerHTML = e.terms.map((t) => `
     <tr><td><span class="pname">${esc(t.term)}</span>${t.verdict.startsWith('not kept') ? '<span class="cat"> - not in the model</span>' : ''} <span class="cat">- ${esc(t.detail)}</span></td>
     <td class="num">${x2(t.walk_forward_x)}</td><td class="num">${x2(t.loo_x)}</td><td>${esc(t.verdict)}</td></tr>`).join('');
+  const pbs = e.terms.filter((t) => t.term.startsWith('Placebo control'));
+  $('placebo-text').innerHTML = `
+    <p>Two controls with no economics in them, run through the same walk-forward and leave-one-out
+    machinery as the real terms above: one is the length of a protocol's slug, the other a coin flip
+    fixed per protocol by its slug's hash. A control must not help in both tests — if one ever swept
+    both, that would indict the tests, not earn the control a place in the model. Each of these wins
+    one test and loses the other, the pattern noise produces; neither is kept, and neither improves
+    the out-of-sample error in both tests.</p>`;
+  $('placebo-rows').innerHTML = pbs.map((t) => `
+    <tr><td><span class="pname">${esc(t.term)}</span> <span class="cat">- ${esc(t.detail)}</span></td>
+    <td class="num">${x2(t.walk_forward_x)}</td><td class="num">${x2(t.loo_x)}</td><td>${esc(t.verdict)}</td></tr>`).join('');
   const s = e.selection;
   const stageName = ['no terms', 'size', 'size + family', 'size + family + growth', 'all four terms'];
   const med = s.stage_median_x.map((x, i) => `${stageName[i]} <b>x${x.toFixed(2)}</b>`).join(', ');
@@ -150,8 +184,18 @@ function renderEvidence() {
     <tr><td>${name} (x${lvl.lo_mult.toFixed(2)} to x${lvl.hi_mult.toFixed(2)})</td>
     <td class="num">${lvl.stated_pct}%</td><td class="num">${lvl.walk_forward_pct === null ? '-' : `${lvl.walk_forward_pct}%`}</td><td class="num">${lvl.loo_pct}%</td></tr>`;
   $('range-rows').innerHTML =
-    levelRow(g.inner, `The range printed beside each implied value - the middle half of the model's own errors; ${g.within_3x_pct}% of blind-priced comps land within x3 of their real cap (leave-one-out)`) +
-    levelRow(g.outer, `The wider range - the middle four fifths of the model's own errors, printed here for its record, not beside the values`);
+    levelRow(g.inner, `P25–P75 — the printed range beside each implied value, the middle half of the model's own errors; ${g.within_3x_pct}% of blind-priced comps land within x3 of their real cap (leave-one-out)`) +
+    levelRow(g.outer, `P10–P90 — the wider range, the middle four fifths of the model's own errors, printed here for its record, not beside the values`);
+  $('coverage-text').innerHTML = `
+    <p>The numbers above are the model's own folds, not a claim about the future. The printed
+    P25–P75 range is supposed to hold <b>50%</b> of the time, and on this snapshot's comps it holds
+    <b>${g.inner.walk_forward_pct === null ? '—' : `${g.inner.walk_forward_pct}%`}</b> walk-forward and
+    <b>${g.inner.loo_pct}%</b> leave-one-out; the wider P10–P90 range is supposed to hold <b>80%</b>,
+    and it holds <b>${g.outer.walk_forward_pct === null ? '—' : `${g.outer.walk_forward_pct}%`}</b>
+    walk-forward and <b>${g.outer.loo_pct}%</b> leave-one-out. The inner range runs a little wide
+    walk-forward and a little narrow leave-one-out; the outer range runs narrow walk-forward and
+    about on its claim leave-one-out. Both ranges are cut from the board fit's own residuals, so
+    the page states the miss rather than hiding it.</p>`;
 }
 
 // ---------------------------------------------------------------- the board
@@ -258,7 +302,7 @@ function renderModel() {
     In log space: <code>value = A + B x log TVL + family</code>, with B = ${m.slope}. The size term is
     fitted by least squares with one Huber reweighting pass, because the comps' value-to-TVL ratios run
     from under 0.01x to over 100x and the extremes should not drag the line; the family adjustment is
-    fitted on the residuals the size term leaves, each family's mean residual shrunk toward zero by
+    fitted on the residuals the size term leaves, each family's median residual shrunk toward zero by
     n/(n+6) so a family with two comps barely moves it. No protocol's name is special-cased anywhere.</p>
     <p>Two further terms were fitted on the residuals in the same way - a growth term on the clamped
     7-day TVL change and an age term on log(1 + years tokenless) - and the model does not carry them:
@@ -315,6 +359,8 @@ function init() {
     $('sc-size').value = '1'; $('sc-share').value = '100'; $('sc-horizon').value = '0';
     scenSync(); renderBoard();
   });
+  $('dl-json').addEventListener('click', () => downloadFile('board.json', `${JSON.stringify({ rows })}\n`, 'application/json'));
+  $('dl-csv').addEventListener('click', () => downloadFile('board.csv', boardCsv(), 'text/csv'));
   scenSync();
   const hf = location.hash.match(/^#\/f\/(.+)$/);
   if (hf) {
