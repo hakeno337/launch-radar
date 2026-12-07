@@ -14,11 +14,20 @@
 // each on the residuals the terms before it leave:
 //
 //   log value = A + B x log TVL            (the size term, least squares over the comps)
-//             + family adjustment          (each protocol family's mean residual, shrunk toward
-//                                           zero by n / (n + 6) so a family with two comps barely
-//                                           moves the line)
+//             + family adjustment          (each protocol family's median residual, shrunk
+//                                           toward zero by n / (n + 6) so a family with two
+//                                           comps barely moves the line)
 //             + G x clamped 7d growth      (growth in per cent, clamped to [-60, 120])
 //             + M x log(1 + age in years)  (how long the protocol has run)
+//
+// The fit is made on the comps with the worst-fitting tail set aside: a preliminary fit of
+// the same staged terms (family adjustments centred on the mean, as the fit ran before)
+// ranks the comps it was handed by the size of its miss on each, the worst 7.5 per cent are
+// left out, and the terms are fitted on the rest. The snapshot's most extreme misfits -
+// value-to-TVL ratios past 100x in both directions - otherwise bend the family adjustments
+// the whole board is priced from. The cut is made inside the fit, on whatever set of comps
+// the fit is handed, so every held-out test below makes the same cut inside its own
+// training set and no test prices a comp its fit was allowed to see past.
 //
 // The board's model carries the first two terms only. The growth and age terms are fitted the
 // same way and then tested the same way - and they fail the test: under a repeated split-half
@@ -91,7 +100,7 @@ export class SnapshotError extends Error {
 const DAY_MS = 86_400_000;
 
 /** The model's version label: the dashboard names it and the board carries it. */
-export const MODEL_VERSION = 'comps-4';
+export const MODEL_VERSION = 'comps-5';
 
 /** How many live-token protocols the dashboard's Live view carries, by market cap. */
 export const LIVE_ROWS = 24;
@@ -247,17 +256,21 @@ export function fittedLogValue(fit: Fit, p: SnapshotProtocol, asOf: string): { l
 }
 
 /**
- * Fit the model on a set of comps: least squares for the size term, then each later term fitted
- * on the residuals the earlier terms leave. Deterministic: no sampling anywhere, the split that
- * calls this twice is by slug hash.
+ * The raw staged fit on exactly the comps it is handed: least squares for the size term, then
+ * each later term fitted on the residuals the earlier terms leave. Deterministic: no sampling
+ * anywhere, the split that calls this twice is by slug hash.
  *
  * The fit is staged so the evidence layer can price with a prefix of it: stage 0 is flat (every
  * comp priced at the comps' median), 1 the size term alone, 2 with the family adjustment, 3
  * with growth, 4 the full model. A later term is fitted on the residuals the earlier terms
  * leave, so zeroing the terms past a stage is exactly the model stopped at that stage - one
  * code path, and stage 2 is the board's fit (see fitModel for why).
+ *
+ * `famCentre` says how a family's adjustment is centred on its residuals: 'median' is the
+ * staged fits' own convention; 'mean' is kept for the one preliminary fit the trimming pass
+ * in fitStaged reads, which ranks comps by the fit as it ran before the median centring.
  */
-function fitStaged(comps: SnapshotProtocol[], asOf: string, stage: number): Fit {
+function fitStagedRaw(comps: SnapshotProtocol[], asOf: string, stage: number, famCentre: 'mean' | 'median'): Fit {
   if (comps.length === 0) return { intercept: 0, slope: 0, family_adj: {}, growth_coef: 0, age_coef: 0, comps: 0 };
   const xs = comps.map((p) => Math.log(p.tvl_usd));
   const ys = comps.map((p) => Math.log(p.mcap_usd as number));
@@ -294,19 +307,26 @@ function fitStaged(comps: SnapshotProtocol[], asOf: string, stage: number): Fit 
   const intercept = wmy - slope * wmx;
   const resid = ys.map((y, i) => y - (intercept + slope * xs[i]!));
 
-  // Family adjustments: each family's mean residual, shrunk toward zero by n / (n + 6).
-  const famSum = new Map<string, { sum: number; n: number }>();
+  // Family adjustments: each family's centre of its residuals - the median for the staged
+  // fits, the mean for the preliminary fit the trimming pass reads - shrunk toward zero by
+  // n / (n + 6). The median keeps a family's one wild comp from dragging the adjustment the
+  // whole family is priced with, the way the Huber pass keeps it from dragging the line.
+  const famVals = new Map<string, number[]>();
   comps.forEach((p, i) => {
     const f = familyOf(p);
-    const e = famSum.get(f) ?? { sum: 0, n: 0 };
-    e.sum += resid[i]!;
-    e.n += 1;
-    famSum.set(f, e);
+    const e = famVals.get(f) ?? [];
+    e.push(resid[i]!);
+    famVals.set(f, e);
   });
   const family_adj: Record<string, number> = {};
   for (const f of FAMILIES) {
-    const e = famSum.get(f);
-    family_adj[f] = e === undefined ? 0 : (e.sum / e.n) * (e.n / (e.n + 6));
+    const vals = famVals.get(f);
+    if (vals === undefined) {
+      family_adj[f] = 0;
+      continue;
+    }
+    const centre = famCentre === 'median' ? medianOf(vals) : vals.reduce((s, v) => s + v, 0) / vals.length;
+    family_adj[f] = centre * (vals.length / (vals.length + 6));
   }
   const resid2 = resid.map((r, i) => r - (family_adj[familyOf(comps[i]!)] ?? 0));
 
@@ -348,16 +368,42 @@ function fitStaged(comps: SnapshotProtocol[], asOf: string, stage: number): Fit 
   };
 }
 
+/** The share of comps a staged fit keeps: the worst-fitting 7.5 per cent are set aside. */
+const TRIM_KEEP_FRAC = 0.925;
+
+/**
+ * The staged fit the program prices with: fitStagedRaw, computed on the comps with the
+ * worst-fitting tail set aside. A preliminary stage-2 fit - mean-centred, the fit as it ran
+ * before - ranks the comps it is handed by the size of its miss on each; the worst 7.5 per
+ * cent are set aside, and the staged fit is computed on the rest with the family adjustments
+ * centred on each family's median residual. The cut is part of the fit, not of the data:
+ * every caller - the board, the walk-forward and leave-one-out tests, the split-half
+ * selection test, the bootstrap - hands the fit a set of comps and the fit makes the same
+ * cut inside that set, so a held-out comp is always priced by a fit that never saw it.
+ * Deterministic: the ranking is by residual size alone, ties keeping the comps' own order.
+ */
+function fitStaged(comps: SnapshotProtocol[], asOf: string, stage: number): Fit {
+  if (comps.length === 0) return fitStagedRaw(comps, asOf, stage, 'median');
+  const prelim = fitStagedRaw(comps, asOf, 2, 'mean');
+  const resid = comps.map((p) => Math.abs(Math.log(p.mcap_usd as number) - fittedLogValue(prelim, p, asOf).logValue));
+  const order = comps.map((_, i) => i).sort((a, b) => resid[a]! - resid[b]! || a - b);
+  const keep = new Set(order.slice(0, Math.floor(comps.length * TRIM_KEEP_FRAC)));
+  const kept = comps.filter((_, i) => keep.has(i));
+  return fitStagedRaw(kept.length > 0 ? kept : comps, asOf, stage, 'median');
+}
+
 /** The stage the board ships: size and family, the model the selection test leaves standing. */
 export const SHIPPED_STAGE = 2;
 
 /**
  * The board's fit: stage 2 of fitStaged - the size term and the family adjustment, and no
- * more. The growth and age terms are fitted inside fitStaged like the carried ones, but the
- * model-selection evidence (buildEvidence) shows the fuller models pricing worse blind on
- * this snapshot's comps - the four-term model beats this one in only about a quarter of 400
- * repeated split-half pricings - so the board does not carry them. A different snapshot's
- * evidence could say otherwise; the fit would still be this stage, stated and tested as-is.
+ * more, fitted on the comps with the worst-fitting 7.5 per cent set aside and the family
+ * adjustments centred on each family's median residual (see fitStaged). The growth and age
+ * terms are fitted inside fitStaged like the carried ones, but the model-selection evidence
+ * (buildEvidence) shows the fuller models pricing worse blind on this snapshot's comps -
+ * the four-term model beats this one in only about a quarter of 400 repeated split-half
+ * pricings - so the board does not carry them. A different snapshot's evidence could say
+ * otherwise; the fit would still be this stage, stated and tested as-is.
  */
 export function fitModel(comps: SnapshotProtocol[], asOf: string): Fit {
   return fitStaged(comps, asOf, SHIPPED_STAGE);
@@ -653,7 +699,7 @@ export function buildEvidence(snapshot: Snapshot, comps: SnapshotProtocol[], fit
 
   const carriedDefs = [
     { stage: 1, term: 'Size - log TVL', detail: 'the fitted line of value against TVL, one Huber reweighting pass' },
-    { stage: 2, term: 'Family adjustment', detail: "each family's mean residual, shrunk toward zero by n/(n+6)" },
+    { stage: 2, term: 'Family adjustment', detail: "each family's median residual, shrunk toward zero by n/(n+6); the fit sets aside the worst-fitting 7.5% of comps first" },
   ];
   const droppedDefs = [
     { stage: 3, term: '7-day TVL growth', detail: 'the snapshot growth figure, clamped to [-60, +120] per cent' },
